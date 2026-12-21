@@ -31,7 +31,7 @@ impl<'a> Cursor<'a> {
         Ok(s)
     }
     pub fn bytes(&mut self) -> Result<&'a [u8], String> {
-        let n = self.u64()? as usize;
+        let n = usize::try_from(self.u64()?).map_err(|_| "length overflow".to_string())?;
         self.take(n)
     }
     pub fn str(&mut self) -> Result<String, String> {
@@ -67,7 +67,6 @@ pub struct NonCheckedItem {
     pub mentions: Vec<u32>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug)]
 pub struct InspectSummary {
     pub magic: String,
@@ -77,6 +76,7 @@ pub struct InspectSummary {
     pub count: u32,
     pub header_at: usize,
     pub total_bytes: usize,
+    #[allow(dead_code)]
     pub bundle_sha256: String,
     pub verified_messages: usize,
     pub by_kind: BTreeMap<u8, usize>,
@@ -182,8 +182,6 @@ pub fn inspect_bundle(data: &[u8], cli: &CliArgs, emit_stdout: bool) -> Result<I
         let (arity, mentions) = parse_beside(beside_bytes, number, &name)?;
 
         if cli.part {
-            // В режиме part после signature/mentions в reader.rs идут binders + bytes();
-            // если упадёт на EOF, значит в этом бандле есть хвост part.
         }
 
         if admission != 1 {
@@ -211,8 +209,6 @@ pub fn inspect_bundle(data: &[u8], cli: &CliArgs, emit_stdout: bool) -> Result<I
     if c.at != data.len() {
         return Err(format!("trailing bytes: at={} total={}", c.at, data.len()));
     }
-
-    summary.header_at = c.at;
 
     if emit_stdout {
         println!(
@@ -264,10 +260,9 @@ mod tests {
         push_bytes(&mut out, magic.as_bytes());
         push_bytes(&mut out, b"test-build");
         push_bytes(&mut out, b"test-maker");
-        out.push(0); // clean
-        out.extend_from_slice(&1u32.to_le_bytes()); // count = 1
+        out.push(0);
+        out.extend_from_slice(&1u32.to_le_bytes());
 
-        // item 0: kind=2 (1 msg), name="Prim.Id", place=0
         out.push(2);
         push_bytes(&mut out, b"Prim.Id");
         out.extend_from_slice(&0u32.to_le_bytes());
@@ -278,7 +273,6 @@ mod tests {
         out.extend_from_slice(&digest);
         push_bytes(&mut out, payload);
 
-        // beside: arity=0, mention_count=0
         let mut beside = Vec::new();
         beside.extend_from_slice(&0u32.to_le_bytes());
         beside.extend_from_slice(&0u32.to_le_bytes());
