@@ -1,6 +1,6 @@
 # antt-bundle-inspect
 
-[English](README.md) | [Русский](README_ru.MD)
+[English](README.md) | [Русский](README_ru.md)
 
 A standalone Rust CLI tool for inspecting binary bundles in the `antt stored items 2` format.
 
