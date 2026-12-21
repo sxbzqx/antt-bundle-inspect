@@ -76,7 +76,6 @@ pub struct InspectSummary {
     pub count: u32,
     pub header_at: usize,
     pub total_bytes: usize,
-    #[allow(dead_code)]
     pub bundle_sha256: String,
     pub verified_messages: usize,
     pub by_kind: BTreeMap<u8, usize>,
@@ -93,7 +92,124 @@ pub fn validate_magic(magic: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn inspect_bundle(data: &[u8], cli: &CliArgs, emit_stdout: bool) -> Result<InspectSummary, String> {
+pub fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+pub fn map_json<'a>(map: &'a BTreeMap<u8, usize>) -> String {
+    let mut parts = Vec::with_capacity(map.len());
+    for (k, v) in map {
+        parts.push(format!("{}:{}", json_escape(&k.to_string()), v));
+    }
+    format!("{{{}}}", parts.join(","))
+}
+
+pub fn receipt_json(
+    cli: &CliArgs,
+    summary: &InspectSummary,
+) -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str("  \"schema_version\": ");
+    out.push_str(&json_escape("antt-inspect-receipt/v1"));
+    out.push_str(",\n");
+    out.push_str("  \"inspector\": {\n");
+    out.push_str("    \"name\": \"antt-bundle-inspect\",\n");
+    out.push_str(&format!(
+        "    \"version\": {}\n",
+        json_escape(env!("CARGO_PKG_VERSION"))
+    ));
+    out.push_str("  },\n");
+    out.push_str("  \"bundle\": {\n");
+    out.push_str("    \"path\": ");
+    out.push_str(&json_escape(&cli.path));
+    out.push_str(",\n");
+    out.push_str("    \"sha256\": ");
+    out.push_str(&json_escape(&summary.bundle_sha256));
+    out.push_str(",\n");
+    out.push_str("    \"size_bytes\": ");
+    out.push_str(&summary.total_bytes.to_string());
+    out.push_str(",\n");
+    out.push_str("    \"header_at\": ");
+    out.push_str(&summary.header_at.to_string());
+    out.push_str(",\n");
+    out.push_str("    \"magic\": ");
+    out.push_str(&json_escape(&summary.magic));
+    out.push_str(",\n");
+    out.push_str("    \"clean\": ");
+    out.push_str(&summary.clean.to_string());
+    out.push_str(",\n");
+    out.push_str("    \"item_count\": ");
+    out.push_str(&summary.count.to_string());
+    out.push_str("\n  },\n");
+    out.push_str("  \"structure_valid\": true,\n");
+    out.push_str("  \"verification\": {\n");
+    out.push_str("    \"checked_message_digests\": ");
+    out.push_str(&summary.verified_messages.to_string());
+    out.push_str(",\n");
+    out.push_str("    \"by_kind\": ");
+    out.push_str(&map_json(&summary.by_kind));
+    out.push_str(",\n");
+    out.push_str("    \"by_admission\": ");
+    out.push_str(&map_json(&summary.by_adm));
+    out.push_str("\n  },\n");
+    out.push_str("  \"non_checked_items\": [\n");
+    let n = summary.non_checked.len();
+    for (i, item) in summary.non_checked.iter().enumerate() {
+        out.push_str("    {\n");
+        out.push_str("      \"number\": ");
+        out.push_str(&item.number.to_string());
+        out.push_str(",\n");
+        out.push_str("      \"kind\": ");
+        out.push_str(&item.kind.to_string());
+        out.push_str(",\n");
+        out.push_str("      \"admission\": ");
+        out.push_str(&item.admission.to_string());
+        out.push_str(",\n");
+        out.push_str("      \"name\": ");
+        out.push_str(&json_escape(&item.name));
+        out.push_str(",\n");
+        out.push_str("      \"mentions\": [");
+        let mentions: Vec<String> = item
+            .mentions
+            .iter()
+            .map(|m| m.to_string())
+            .collect();
+        out.push_str(&mentions.join(", "));
+        out.push_str("]\n");
+        out.push_str("    }");
+        if i + 1 < n {
+            out.push(',');
+        }
+        out.push('\n');
+    }
+    out.push_str("  ],\n");
+    out.push_str("  \"not_checker_replay\": true\n");
+    out.push_str("}\n");
+    out
+}
+
+pub fn inspect_bundle(
+    data: &[u8],
+    cli: &CliArgs,
+    emit_stdout: bool,
+) -> Result<InspectSummary, String> {
     let mut c = Cursor { buf: data, at: 0 };
 
     let magic = c.str()?;
@@ -119,7 +235,7 @@ pub fn inspect_bundle(data: &[u8], cli: &CliArgs, emit_stdout: bool) -> Result<I
         non_checked: Vec::new(),
     };
 
-    if emit_stdout {
+    if emit_stdout && !cli.json {
         println!(
             "magic={:?} clean={} count={} header_at={}/{}",
             summary.magic, summary.clean, summary.count, summary.header_at, summary.total_bytes
@@ -181,9 +297,6 @@ pub fn inspect_bundle(data: &[u8], cli: &CliArgs, emit_stdout: bool) -> Result<I
         let beside_bytes = c.bytes()?;
         let (arity, mentions) = parse_beside(beside_bytes, number, &name)?;
 
-        if cli.part {
-        }
-
         if admission != 1 {
             summary.non_checked.push(NonCheckedItem {
                 number,
@@ -208,6 +321,11 @@ pub fn inspect_bundle(data: &[u8], cli: &CliArgs, emit_stdout: bool) -> Result<I
 
     if c.at != data.len() {
         return Err(format!("trailing bytes: at={} total={}", c.at, data.len()));
+    }
+
+    if cli.json {
+        print!("{}", receipt_json(cli, &summary));
+        return Ok(summary);
     }
 
     if emit_stdout {
@@ -295,6 +413,7 @@ mod tests {
             path: String::new(),
             part: false,
             filter: None,
+            json: false,
         };
         let err = inspect_bundle(&bundle, &cli, false).unwrap_err();
         assert!(err.contains("unsupported bundle format"), "unexpected err: {err}");
@@ -307,11 +426,33 @@ mod tests {
             path: String::new(),
             part: false,
             filter: Some("nonexistent".to_string()),
+            json: false,
         };
         let summary = inspect_bundle(&bundle, &cli, false).unwrap();
         assert_eq!(summary.count, 1);
         assert_eq!(summary.non_checked.len(), 1);
         assert_eq!(summary.non_checked[0].name, "Prim.Id");
         assert_eq!(summary.bundle_sha256.len(), 64);
+    }
+
+    #[test]
+    fn test_json_escaping_and_unfiltered_non_checked() {
+        assert_eq!(json_escape("hello \"world\" \\ tab\tnewline\n\r\x01"), "\"hello \\\"world\\\" \\\\ tab\\tnewline\\n\\r\\u0001\"");
+
+        let bundle = build_minimal_bundle(EXPECTED_MAGIC, 2);
+        let cli = CliArgs {
+            path: "test.bundle".to_string(),
+            part: false,
+            filter: Some("nonexistent-filter-that-would-hide-if-filtered".to_string()),
+            json: true,
+        };
+        let summary = inspect_bundle(&bundle, &cli, false).unwrap();
+        assert_eq!(summary.non_checked.len(), 1);
+
+        let json = receipt_json(&cli, &summary);
+        assert!(json.contains("\"schema_version\": \"antt-inspect-receipt/v1\""));
+        assert!(json.contains("\"non_checked_items\": ["));
+        assert!(json.contains("\"name\": \"Prim.Id\""));
+        assert!(json.contains("\"admission\": 2"));
     }
 }

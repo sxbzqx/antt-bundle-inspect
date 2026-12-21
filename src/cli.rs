@@ -4,17 +4,21 @@ pub struct CliArgs {
     pub path: String,
     pub part: bool,
     pub filter: Option<String>,
+    pub json: bool,
 }
 
 pub fn parse_args() -> Result<CliArgs, String> {
     let mut args = env::args().skip(1);
     let mut part = false;
     let mut filter = None;
+    let mut json = false;
     let mut path = None;
 
     while let Some(arg) = args.next() {
         if arg == "--part" {
             part = true;
+        } else if arg == "--json" {
+            json = true;
         } else if arg == "--filter" {
             let val = args
                 .next()
@@ -35,5 +39,6 @@ pub fn parse_args() -> Result<CliArgs, String> {
         path: path.unwrap_or_else(|| "/tmp/antt-export-controls".to_string()),
         part,
         filter,
+        json,
     })
 }
