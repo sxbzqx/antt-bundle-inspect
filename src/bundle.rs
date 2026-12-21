@@ -112,7 +112,37 @@ pub fn json_escape(s: &str) -> String {
     out
 }
 
-pub fn map_json<'a>(map: &'a BTreeMap<u8, usize>) -> String {
+pub fn error_receipt_json(cli: &CliArgs, err_msg: &str, data: &[u8]) -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str("  \"schema_version\": ");
+    out.push_str(&json_escape("antt-inspect-receipt/v1"));
+    out.push_str(",\n");
+    out.push_str("  \"inspector\": {\n");
+    out.push_str("    \"name\": \"antt-bundle-inspect\",\n");
+    out.push_str(&format!(
+        "    \"version\": {}\n",
+        json_escape(env!("CARGO_PKG_VERSION"))
+    ));
+    out.push_str("  },\n");
+    out.push_str("  \"bundle\": {\n");
+    out.push_str("    \"path\": ");
+    out.push_str(&json_escape(&cli.path));
+    out.push_str(",\n");
+    out.push_str("    \"sha256\": ");
+    out.push_str(&json_escape(&hex_encode(&sha256(data))));
+    out.push_str(",\n");
+    out.push_str("    \"size_bytes\": ");
+    out.push_str(&data.len().to_string());
+    out.push_str("\n  },\n");
+    out.push_str("  \"structure_valid\": false,\n");
+    out.push_str(&format!("  \"error\": {},\n", json_escape(err_msg)));
+    out.push_str("  \"not_checker_replay\": true\n");
+    out.push_str("}\n");
+    out
+}
+
+pub fn map_json(map: &BTreeMap<u8, usize>) -> String {
     let mut parts = Vec::with_capacity(map.len());
     for (k, v) in map {
         parts.push(format!("{}:{}", json_escape(&k.to_string()), v));
@@ -205,7 +235,7 @@ pub fn receipt_json(
     out
 }
 
-pub fn inspect_bundle(
+pub fn inspect_bundle_internal(
     data: &[u8],
     cli: &CliArgs,
     emit_stdout: bool,
@@ -312,7 +342,7 @@ pub fn inspect_bundle(
             None => number < 10 || name.contains("control") || name.contains("hole"),
         };
 
-        if emit_stdout && (admission != 1 || matches_filter) {
+        if emit_stdout && !cli.json && (admission != 1 || matches_filter) {
             println!(
                 "[{number}] kind={kind} adm={admission} arity={arity} msgs={msg_sizes:?} mentions={mentions:?} name={name}"
             );
@@ -323,12 +353,7 @@ pub fn inspect_bundle(
         return Err(format!("trailing bytes: at={} total={}", c.at, data.len()));
     }
 
-    if cli.json {
-        print!("{}", receipt_json(cli, &summary));
-        return Ok(summary);
-    }
-
-    if emit_stdout {
+    if emit_stdout && !cli.json {
         println!(
             "\nNon-checked items (admission != 1): {}",
             summary.non_checked.len()
@@ -354,7 +379,6 @@ pub fn inspect_bundle(
                 resolved.join(", ")
             );
         }
-
         println!(
             "OK: parsed all {} items, sha256_ok={} msgs, by_kind={:?}, by_adm={:?}",
             summary.count, summary.verified_messages, summary.by_kind, summary.by_adm
@@ -362,6 +386,27 @@ pub fn inspect_bundle(
     }
 
     Ok(summary)
+}
+
+pub fn inspect_bundle(
+    data: &[u8],
+    cli: &CliArgs,
+    emit_stdout: bool,
+) -> Result<InspectSummary, String> {
+    match inspect_bundle_internal(data, cli, emit_stdout) {
+        Ok(summary) => {
+            if cli.json {
+                print!("{}", receipt_json(cli, &summary));
+            }
+            Ok(summary)
+        }
+        Err(e) => {
+            if cli.json {
+                print!("{}", error_receipt_json(cli, &e, data));
+            }
+            Err(e)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -411,7 +456,6 @@ mod tests {
 
         let cli = CliArgs {
             path: String::new(),
-            part: false,
             filter: None,
             json: false,
         };
@@ -424,7 +468,6 @@ mod tests {
         let bundle = build_minimal_bundle(EXPECTED_MAGIC, 2);
         let cli = CliArgs {
             path: String::new(),
-            part: false,
             filter: Some("nonexistent".to_string()),
             json: false,
         };
@@ -442,7 +485,6 @@ mod tests {
         let bundle = build_minimal_bundle(EXPECTED_MAGIC, 2);
         let cli = CliArgs {
             path: "test.bundle".to_string(),
-            part: false,
             filter: Some("nonexistent-filter-that-would-hide-if-filtered".to_string()),
             json: true,
         };
@@ -450,9 +492,27 @@ mod tests {
         assert_eq!(summary.non_checked.len(), 1);
 
         let json = receipt_json(&cli, &summary);
+        assert!(json.starts_with('{') && json.ends_with("}\n"));
         assert!(json.contains("\"schema_version\": \"antt-inspect-receipt/v1\""));
         assert!(json.contains("\"non_checked_items\": ["));
         assert!(json.contains("\"name\": \"Prim.Id\""));
         assert!(json.contains("\"admission\": 2"));
+    }
+
+    #[test]
+    fn test_error_receipt() {
+        let bundle = b"invalid magic";
+        let cli = CliArgs {
+            path: "test.bundle".to_string(),
+            filter: None,
+            json: true,
+        };
+        let err = inspect_bundle(bundle, &cli, false).unwrap_err();
+        assert!(err.contains("EOF take") || err.contains("EOF u8") || err.contains("unsupported bundle format"));
+
+        let json = error_receipt_json(&cli, &err, bundle);
+        assert!(json.starts_with('{') && json.ends_with("}\n"));
+        assert!(json.contains("\"structure_valid\": false"));
+        assert!(json.contains(&format!("\"error\": {}", json_escape(&err))));
     }
 }
