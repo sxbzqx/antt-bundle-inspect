@@ -1,39 +1,32 @@
 # antt-bundle-inspect
 
-Standalone Rust CLI inspector for `antt stored items 2` binary bundles. Parses the container header, walks all items and `beside` metadata without pulling the full `antt-elab` build graph, verifies per-message SHA-256 digests, filters items by name, and lists non-checked (`admission != 1`) entries with resolved `mentions`.
+A Rust CLI tool for inspecting `antt stored items 2` binary bundles.
 
-## Features
+It parses container headers, traverses item records and `beside` metadata, validates per-message SHA-256 digests, filters items by name, and reports entries with `admission != 1` together with their resolved `mentions`.
 
-- Full byte-accurate walk of `antt stored items 2` bundles (`header`, item records, payloads, `beside` blocks, trailing-byte check).
-- Built-in SHA-256 verification for every message payload (no external hash crate required).
-- Item counts by `kind` and `admission`.
-- Name substring filtering via `--filter <substring>` / `--filter=<substring>`.
-- Automatic report of all `admission != 1` items with human-readable `mentions` names.
+## Usage
 
-## Build & Run
+```bash
+cargo run -- <bundle-path> [options]
+```
 
-`/tmp` is often mounted as `tmpfs` (e.g. 3.9 GB RAM disk), so keeping Cargo's `target-dir` on persistent storage avoids `No space left on device (os error 28)`.
+### Options
 
-```ini
-# .cargo/config.toml
-[build]
-target-dir = "/home/aza/.cache/cargo-targets/antt-bundle-inspect"
-Bash
-cargo run -- /path/to/bundle --filter has_a_hole
-Example Output (/tmp/antt-export-controls)
-Total items: 204 (kind=1: 194, kind=2: 8, kind=3: 2)
+- `--filter <substring>` or `--filter=<substring>` — filter printed items by name substring. Entries with `admission != 1` are still reported.
+- `--part` — placeholder flag for partial bundles (currently has no effect).
 
-Verified messages: 398 SHA-256 digests OK
+## Checks Performed
 
-Trust status: clean=0 (admission=1: 202, admission=2: 2)
+- Sequential item numbering (`place == number`).
+- Supported item kinds (`1`, `2`, `3`).
+- SHA-256 verification for every message payload using built-in Rust functionality, without external cryptographic crates.
+- Bounds checking for `beside` mention indices.
+- Exact end-of-file consumption.
+- Summary counts grouped by kind and admission.
 
-Non-checked items:
+## Scope & Limitations
 
-[100] Prim.Axiom.lem (kind=1, adm=2, mentions=[99:Prim.Axiom.Lem])
-
-[102] Prim.Axiom.ac (kind=1, adm=2, mentions=[101:Prim.Axiom.Ac])
-
-Limitations
-Does not yet decode kind=2 signature tables or part-bundle tail records (--part flag is a stub).
-
-Does not yet print transitive mentions graphs or export JSON/DOT.
+- `kind=2` signature tables are not decoded.
+- Trailing records in partial bundles (`--part`) are not decoded.
+- Transitive mentions traversal is not implemented.
+- JSON and DOT exports are not implemented.
