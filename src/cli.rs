@@ -14,7 +14,8 @@ pub fn parse_args() -> Result<CliArgs, String> {
 
     while let Some(arg) = args.next() {
         if arg == "--part" {
-            // Ignored
+            // --part is accepted but ignored for backwards compatibility.
+            let _ = ();
         } else if arg == "--json" {
             json = true;
         } else if arg == "--filter" {

@@ -26,8 +26,12 @@ impl<'a> Cursor<'a> {
         Ok(u64::from_le_bytes(s.try_into().unwrap()))
     }
     pub fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
-        let s = self.buf.get(self.at..self.at + n).ok_or("EOF take")?;
-        self.at += n;
+        let end = self
+            .at
+            .checked_add(n)
+            .ok_or_else(|| "EOF take".to_string())?;
+        let s = self.buf.get(self.at..end).ok_or("EOF take")?;
+        self.at = end;
         Ok(s)
     }
     pub fn bytes(&mut self) -> Result<&'a [u8], String> {
@@ -112,7 +116,7 @@ pub fn json_escape(s: &str) -> String {
     out
 }
 
-pub fn error_receipt_json(cli: &CliArgs, err_msg: &str, data: &[u8]) -> String {
+pub fn error_receipt_json(cli: &CliArgs, err_msg: &str, data: &[u8], git_rev: Option<&str>) -> String {
     let mut out = String::new();
     out.push_str("{\n");
     out.push_str("  \"schema_version\": ");
@@ -124,6 +128,12 @@ pub fn error_receipt_json(cli: &CliArgs, err_msg: &str, data: &[u8]) -> String {
         "    \"version\": {}\n",
         json_escape(env!("CARGO_PKG_VERSION"))
     ));
+    if let Some(rev) = git_rev {
+        out.push_str(&format!(
+            "    \"git_rev\": {}\n",
+            json_escape(rev)
+        ));
+    }
     out.push_str("  },\n");
     out.push_str("  \"bundle\": {\n");
     out.push_str("    \"path\": ");
@@ -153,6 +163,7 @@ pub fn map_json(map: &BTreeMap<u8, usize>) -> String {
 pub fn receipt_json(
     cli: &CliArgs,
     summary: &InspectSummary,
+    git_rev: Option<&str>,
 ) -> String {
     let mut out = String::new();
     out.push_str("{\n");
@@ -165,6 +176,12 @@ pub fn receipt_json(
         "    \"version\": {}\n",
         json_escape(env!("CARGO_PKG_VERSION"))
     ));
+    if let Some(rev) = git_rev {
+        out.push_str(&format!(
+            "    \"git_rev\": {}\n",
+            json_escape(rev)
+        ));
+    }
     out.push_str("  },\n");
     out.push_str("  \"bundle\": {\n");
     out.push_str("    \"path\": ");
@@ -392,17 +409,18 @@ pub fn inspect_bundle(
     data: &[u8],
     cli: &CliArgs,
     emit_stdout: bool,
+    git_rev: Option<&str>,
 ) -> Result<InspectSummary, String> {
     match inspect_bundle_internal(data, cli, emit_stdout) {
         Ok(summary) => {
             if cli.json {
-                print!("{}", receipt_json(cli, &summary));
+                print!("{}", receipt_json(cli, &summary, git_rev));
             }
             Ok(summary)
         }
         Err(e) => {
             if cli.json {
-                print!("{}", error_receipt_json(cli, &e, data));
+                print!("{}", error_receipt_json(cli, &e, data, git_rev));
             }
             Err(e)
         }
@@ -459,7 +477,7 @@ mod tests {
             filter: None,
             json: false,
         };
-        let err = inspect_bundle(&bundle, &cli, false).unwrap_err();
+        let err = inspect_bundle(&bundle, &cli, false, None).unwrap_err();
         assert!(err.contains("unsupported bundle format"), "unexpected err: {err}");
     }
 
@@ -471,7 +489,7 @@ mod tests {
             filter: Some("nonexistent".to_string()),
             json: false,
         };
-        let summary = inspect_bundle(&bundle, &cli, false).unwrap();
+        let summary = inspect_bundle(&bundle, &cli, false, None).unwrap();
         assert_eq!(summary.count, 1);
         assert_eq!(summary.non_checked.len(), 1);
         assert_eq!(summary.non_checked[0].name, "Prim.Id");
@@ -488,10 +506,10 @@ mod tests {
             filter: Some("nonexistent-filter-that-would-hide-if-filtered".to_string()),
             json: true,
         };
-        let summary = inspect_bundle(&bundle, &cli, false).unwrap();
+        let summary = inspect_bundle(&bundle, &cli, false, None).unwrap();
         assert_eq!(summary.non_checked.len(), 1);
 
-        let json = receipt_json(&cli, &summary);
+        let json = receipt_json(&cli, &summary, None);
         assert!(json.starts_with('{') && json.ends_with("}\n"));
         assert!(json.contains("\"schema_version\": \"antt-inspect-receipt/v1\""));
         assert!(json.contains("\"non_checked_items\": ["));
@@ -507,12 +525,151 @@ mod tests {
             filter: None,
             json: true,
         };
-        let err = inspect_bundle(bundle, &cli, false).unwrap_err();
+        let err = inspect_bundle(bundle, &cli, false, None).unwrap_err();
         assert!(err.contains("EOF take") || err.contains("EOF u8") || err.contains("unsupported bundle format"));
 
-        let json = error_receipt_json(&cli, &err, bundle);
+        let json = error_receipt_json(&cli, &err, bundle, None);
         assert!(json.starts_with('{') && json.ends_with("}\n"));
         assert!(json.contains("\"structure_valid\": false"));
         assert!(json.contains(&format!("\"error\": {}", json_escape(&err))));
+    }
+
+    #[test]
+    fn test_take_overflow_non_zero_offset() {
+        // Cursor.at near usize::MAX so self.at.checked_add(n) overflows instead
+        // of wrapping silently (debug-mode safety: must return an error, not panic).
+        let buf: Vec<u8> = vec![0; 8];
+        let mut c = Cursor { buf: &buf, at: usize::MAX };
+        let err = c.take(1).unwrap_err();
+        assert_eq!(err, "EOF take");
+    }
+
+    #[test]
+    fn test_take_bounds_error_non_zero_offset() {
+        let buf: Vec<u8> = vec![0u8; 4];
+        let mut c = Cursor { buf: &buf, at: 2 };
+        // take(3) => end=5 > buf.len()=4: bounds error, not a panic.
+        let err = c.take(3).unwrap_err();
+        assert_eq!(err, "EOF take");
+        assert_eq!(c.at, 2);
+    }
+
+    #[test]
+    fn test_take_success_non_zero_offset() {
+        let buf: Vec<u8> = vec![1, 2, 3, 4];
+        let mut c = Cursor { buf: &buf, at: 1 };
+        let s = c.take(2).unwrap();
+        assert_eq!(s, &[2, 3]);
+        assert_eq!(c.at, 3);
+    }
+
+    #[test]
+    fn test_git_rev_some_appears_in_both_receipts() {
+        let rev = "deadbeef";
+        let cli = CliArgs {
+            path: "test.bundle".to_string(),
+            filter: None,
+            json: true,
+        };
+
+        // receipt_json includes git_rev
+        let summary = InspectSummary {
+            magic: EXPECTED_MAGIC.to_string(),
+            build: "b".to_string(),
+            made_by_last: "m".to_string(),
+            clean: 0,
+            count: 0,
+            header_at: 0,
+            total_bytes: 0,
+            bundle_sha256: "0".repeat(64),
+            verified_messages: 0,
+            by_kind: Default::default(),
+            by_adm: Default::default(),
+            non_checked: Vec::new(),
+        };
+        let ok_json = receipt_json(&cli, &summary, Some(rev));
+        assert!(ok_json.contains(&format!("\"git_rev\": \"{rev}\"")));
+
+        // error_receipt_json includes git_rev
+        let err_json = error_receipt_json(&cli, "boom", b"data", Some(rev));
+        assert!(err_json.contains(&format!("\"git_rev\": \"{rev}\"")));
+        assert!(err_json.contains("\"structure_valid\": false"));
+    }
+
+    #[test]
+    fn test_git_rev_none_omits_cleanly() {
+        let cli = CliArgs {
+            path: "test.bundle".to_string(),
+            filter: None,
+            json: true,
+        };
+
+        let summary = InspectSummary {
+            magic: EXPECTED_MAGIC.to_string(),
+            build: "b".to_string(),
+            made_by_last: "m".to_string(),
+            clean: 0,
+            count: 0,
+            header_at: 0,
+            total_bytes: 0,
+            bundle_sha256: "0".repeat(64),
+            verified_messages: 0,
+            by_kind: Default::default(),
+            by_adm: Default::default(),
+            non_checked: Vec::new(),
+        };
+        let ok_json = receipt_json(&cli, &summary, None);
+        assert!(!ok_json.contains("git_rev"), "git_rev must be omitted when None: {ok_json}");
+
+        let err_json = error_receipt_json(&cli, "boom", b"data", None);
+        assert!(!err_json.contains("git_rev"), "git_rev must be omitted when None: {err_json}");
+
+        // inspector block must remain valid JSON (no dangling comma or missing key).
+        let inspector = ok_json
+            .split_once("\"inspector\": {")
+            .map(|(_, rest)| rest.split_once("}").unwrap().0)
+            .expect("inspector block present");
+        assert!(!inspector.ends_with(','), "trailing comma in inspector: {inspector}");
+        assert!(inspector.contains("\"name\"") && inspector.contains("\"version\""));
+    }
+
+    #[test]
+    fn test_receipt_structure_is_balanced() {
+        let cli = CliArgs {
+            path: "test.bundle".to_string(),
+            filter: None,
+            json: true,
+        };
+        let summary = InspectSummary {
+            magic: EXPECTED_MAGIC.to_string(),
+            build: "b".to_string(),
+            made_by_last: "m".to_string(),
+            clean: 0,
+            count: 1,
+            header_at: 0,
+            total_bytes: 1,
+            bundle_sha256: "0".repeat(64),
+            verified_messages: 0,
+            by_kind: Default::default(),
+            by_adm: Default::default(),
+            non_checked: Vec::new(),
+        };
+        let ok_json = receipt_json(&cli, &summary, None);
+        let err_json = error_receipt_json(&cli, "boom", b"x", None);
+
+        for json in [&ok_json, &err_json] {
+            assert!(json.starts_with("{") && json.ends_with("}\n"));
+            assert_eq!(json.matches('{').count(), json.matches('}').count());
+            assert_eq!(json.matches('[').count(), json.matches(']').count());
+            assert!(json.contains("\"schema_version\": \"antt-inspect-receipt/v1\""));
+            assert!(json.contains("\"inspector\":"));
+            assert!(json.contains("\"bundle\":"));
+            assert!(json.contains("\"not_checker_replay\": true"));
+            // No raw unescaped control characters outside of JSON escapes.
+            assert!(!json.chars().any(|c| (c as u32) < 0x20 && c != '\n'), "control char in: {json:?}");
+        }
+
+        assert!(ok_json.contains("\"structure_valid\": true"));
+        assert!(err_json.contains("\"structure_valid\": false"));
     }
 }
