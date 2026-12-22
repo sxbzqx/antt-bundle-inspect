@@ -124,15 +124,23 @@ pub fn error_receipt_json(cli: &CliArgs, err_msg: &str, data: &[u8], git_rev: Op
     out.push_str(",\n");
     out.push_str("  \"inspector\": {\n");
     out.push_str("    \"name\": \"antt-bundle-inspect\",\n");
-    out.push_str(&format!(
-        "    \"version\": {}\n",
-        json_escape(env!("CARGO_PKG_VERSION"))
-    ));
-    if let Some(rev) = git_rev {
-        out.push_str(&format!(
-            "    \"git_rev\": {}\n",
-            json_escape(rev)
-        ));
+    match git_rev {
+        Some(rev) => {
+            out.push_str(&format!(
+                "    \"version\": {},\n",
+                json_escape(env!("CARGO_PKG_VERSION"))
+            ));
+            out.push_str(&format!(
+                "    \"git_rev\": {}\n",
+                json_escape(rev)
+            ));
+        }
+        None => {
+            out.push_str(&format!(
+                "    \"version\": {}\n",
+                json_escape(env!("CARGO_PKG_VERSION"))
+            ));
+        }
     }
     out.push_str("  },\n");
     out.push_str("  \"bundle\": {\n");
@@ -172,15 +180,23 @@ pub fn receipt_json(
     out.push_str(",\n");
     out.push_str("  \"inspector\": {\n");
     out.push_str("    \"name\": \"antt-bundle-inspect\",\n");
-    out.push_str(&format!(
-        "    \"version\": {}\n",
-        json_escape(env!("CARGO_PKG_VERSION"))
-    ));
-    if let Some(rev) = git_rev {
-        out.push_str(&format!(
-            "    \"git_rev\": {}\n",
-            json_escape(rev)
-        ));
+    match git_rev {
+        Some(rev) => {
+            out.push_str(&format!(
+                "    \"version\": {},\n",
+                json_escape(env!("CARGO_PKG_VERSION"))
+            ));
+            out.push_str(&format!(
+                "    \"git_rev\": {}\n",
+                json_escape(rev)
+            ));
+        }
+        None => {
+            out.push_str(&format!(
+                "    \"version\": {}\n",
+                json_escape(env!("CARGO_PKG_VERSION"))
+            ));
+        }
     }
     out.push_str("  },\n");
     out.push_str("  \"bundle\": {\n");
@@ -588,10 +604,19 @@ mod tests {
             non_checked: Vec::new(),
         };
         let ok_json = receipt_json(&cli, &summary, Some(rev));
+        // Comma between version and git_rev when git_rev is Some.
+        assert!(ok_json.contains(&format!(
+            "\"version\": \"{}\",\n    \"git_rev\": \"{rev}\"",
+            env!("CARGO_PKG_VERSION")
+        )));
         assert!(ok_json.contains(&format!("\"git_rev\": \"{rev}\"")));
 
-        // error_receipt_json includes git_rev
+        // error_receipt_json includes git_rev with comma after version.
         let err_json = error_receipt_json(&cli, "boom", b"data", Some(rev));
+        assert!(err_json.contains(&format!(
+            "\"version\": \"{}\",\n    \"git_rev\": \"{rev}\"",
+            env!("CARGO_PKG_VERSION")
+        )));
         assert!(err_json.contains(&format!("\"git_rev\": \"{rev}\"")));
         assert!(err_json.contains("\"structure_valid\": false"));
     }
